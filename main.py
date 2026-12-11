@@ -22,18 +22,22 @@ EXCEL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 def print_menu():
     print("\n=== Lab Inventory ===")
+    print("--- Antibodies ---")
     print("1. Show all secondary antibodies (-20 C)")
     print("2. Search antibodies")
+    print("7. Register antibody use (subtract volume)")
+    print("8. Register antibody restock")
+    print("9. Correct antibody tubes / volumes manually")
+    print("10. Show low-stock antibodies (5 uL or less)")
+    print("--- Mouse cages ---")
     print("3. Show all mouse cages")
     print("4. Search mice by cage number")
     print("5. Search mice by genetic background")
-    print("6. Search ALL worksheets")
-    print("7. Register antibody use (subtract volume)")
-    print("8. Register antibody restock")
-    print("9. Enter antibody volumes manually")
-    print("10. Show low-stock antibodies (5 uL or less)")
     print("11. Edit a mouse cage")
     print("12. Add a new mouse cage")
+    print("--- Whole laboratory ---")
+    print("6. Search entire laboratory inventory (all worksheets)")
+    print("---")
     print("0. Quit")
 
 
@@ -43,9 +47,21 @@ def ask_text(question):
     """Ask for a search text; return None if the user types nothing."""
     text = input(question).strip()
     if text == "":
-        print("Nothing entered.")
+        print("Nothing entered. Type a search word or part of a word "
+              "(partial terms are accepted, e.g. 'Alexa').")
         return None
     return text
+
+
+def print_no_match(what, text):
+    """Explain an empty search result and how searching works."""
+    print(f"No {what} found containing '{text}'.")
+    print("Tip: the search finds the text anywhere in the entry, so a part of a "
+          "word is enough (e.g. 'Alexa' finds 'Alexa Fluor 488').")
+    print("Partial names, catalogue numbers (e.g. '115-545') and cage numbers "
+          "(e.g. '00149') are accepted.")
+    print("Upper/lower case does not matter. Spaces and hyphens must match what is "
+          "stored, so try a shorter word or a single word, and check the spelling.")
 
 
 def ask_yes_no(question):
@@ -58,19 +74,33 @@ def choose_from(records, show_function, what):
     """Show a numbered list and let the user pick one record.
     Returns the record, or None if the user cancels (empty input)."""
     show_function(records)
+    print(f"Type the selection number from the 'No.' column (1-{len(records)}) "
+          f"to choose the {what}.")
     while True:
-        text = input(f"Enter the number of the {what} (empty = cancel): ").strip()
+        text = input(f"Selection number of the {what} (empty = cancel): ").strip()
         if text == "":
             print("Cancelled.")
             return None
         if text.isdecimal() and 1 <= int(text) <= len(records):
             return records[int(text) - 1]
-        print(f"Please enter a number from 1 to {len(records)}.")
+        print(f"Please enter a selection number from 1 to {len(records)} "
+              f"(the 'No.' column, not the Excel row or the cage number).")
 
 
-def ask_number(question, parser, allow_empty=False):
+def confirm_large(warning):
+    """If there is a warning about an unusually large value, show it and ask
+    the user to confirm. True = the value may be used."""
+    if warning is None:
+        return True
+    print("WARNING:", warning)
+    return ask_yes_no("Is this correct?")
+
+
+def ask_number(question, parser, allow_empty=False, large_check=None):
     """Ask until the input is valid. parser returns (value, error).
     Empty input: cancel (None), or 'no value' if allow_empty is True.
+    large_check(value) returns a warning for an unusually large value
+    (or None); the user must then confirm it, or type it again.
     Returns (ok, value)."""
     while True:
         text = input(question).strip()
@@ -78,6 +108,9 @@ def ask_number(question, parser, allow_empty=False):
             return allow_empty, None
         value, error = parser(text)
         if error is None:
+            if large_check is not None and not confirm_large(large_check(value)):
+                print("Please enter the value again.")
+                continue
             return True, value
         print("Invalid input:", error)
 
@@ -100,14 +133,14 @@ def save_or_undo(save_function, record, old_values):
 
 def pick_antibody(antibody_list):
     """Search for an antibody (empty = list all) and let the user pick one."""
-    text = input("Search the antibody (product, isotype, company, cat.#; "
-                 "empty = show all): ").strip()
+    text = input("Search the antibody (part of product, isotype, company or "
+                 "cat.# is enough; empty = show all): ").strip()
     if text == "":
         matches = antibody_list
     else:
         matches = antibodies.search_antibodies(antibody_list, text)
     if len(matches) == 0:
-        print("No antibodies found.")
+        print_no_match("antibodies", text)
         return None
     return choose_from(matches, lambda r: antibodies.show_antibodies(r, numbered=True),
                        "antibody")
@@ -154,13 +187,15 @@ def restock_antibody(path, antibody_list):
         return
     print_antibody_state(a)
     ok, tubes = ask_number("Number of tubes added (whole number, empty = 0): ",
-                           antibodies.parse_tubes, allow_empty=True)
+                           antibodies.parse_tubes, allow_empty=True,
+                           large_check=antibodies.large_tubes_warning)
     if not ok:
         return
     if tubes is None:
         tubes = 0
     ok, volume = ask_number("Volume added in uL (decimals allowed, empty = not recorded): ",
-                            antibodies.parse_volume, allow_empty=True)
+                            antibodies.parse_volume, allow_empty=True,
+                            large_check=antibodies.large_volume_warning)
     if not ok:
         return
 
@@ -185,22 +220,36 @@ def enter_volumes(path, antibody_list):
     if a is None:
         return
     print_antibody_state(a)
-    print("Press Enter to keep a value unchanged.")
+    print("Manual correction. The values you type REPLACE the current ones "
+          "(they are not added).")
+    print("Press Enter to keep a value unchanged. An unknown volume stays unknown "
+          "unless you enter one; 0 means really empty.")
+    ok, tubes = ask_number("New number of tubes (whole number, 0 = no tubes): ",
+                           antibodies.parse_tubes, allow_empty=True,
+                           large_check=antibodies.large_tubes_warning)
+    if not ok:
+        return
     ok, initial = ask_number("New initial volume in uL: ", antibodies.parse_volume,
-                             allow_empty=True)
+                             allow_empty=True,
+                             large_check=antibodies.large_volume_warning)
     if not ok:
         return
     ok, remaining = ask_number("New remaining volume in uL: ", antibodies.parse_volume,
-                               allow_empty=True)
+                               allow_empty=True,
+                               large_check=antibodies.large_volume_warning)
     if not ok:
         return
-    if initial is None and remaining is None:
+    if tubes is None and initial is None and remaining is None:
         print("Nothing changed.")
         return
 
     old = dict(a)
-    error = antibodies.set_volumes(a, initial, remaining)
+    error = antibodies.set_tubes(a, tubes)
+    if error is None:
+        error = antibodies.set_volumes(a, initial, remaining)
     if error is not None:
+        a.clear()
+        a.update(old)
         print("Not saved:", error)
         return
     if save_or_undo(lambda: data_access.save_antibody(path, a), a, old):
@@ -229,7 +278,17 @@ def confirm_duplicate(mouse_list, cage, record=None):
     return ask_yes_no("Use this cage number anyway?")
 
 
-def ask_mouse_field(field, label, current=None, adding=False):
+def confirm_unusual_cage(cage):
+    """Warn if the cage number is unlike the existing formats. The number is
+    still allowed after the user confirms."""
+    warning = mice.cage_format_warning(cage)
+    if warning is None:
+        return True
+    print("WARNING:", warning)
+    return ask_yes_no("Use this cage number anyway?")
+
+
+def ask_mouse_field(field, label, current=None, adding=False, mouse_list=()):
     """Ask for one field until valid. Returns (ok, value).
     Editing: Enter keeps the current value, '-' clears it.
     Adding: Enter / '-' means no value (cage number is required)."""
@@ -246,9 +305,21 @@ def ask_mouse_field(field, label, current=None, adding=False):
         if text.strip() == "" and adding and field == "cage":
             return False, None          # the cage number is required: cancel
         value, error = mice.validate_field(field, text)
-        if error is None:
-            return True, value
-        print("Invalid input:", error)
+        if error is not None:
+            print("Invalid input:", error)
+            continue
+        if field == "cage" and value != current and not confirm_unusual_cage(value):
+            continue
+        if field == "background" and value != current:
+            warning = mice.background_warning(value, mouse_list)
+            if warning is not None:
+                print("WARNING:", warning)
+                if not ask_yes_no("Use this genetic background anyway?"):
+                    continue
+        if not confirm_large(mice.large_count_warning(field, value)):
+            print("Please enter the value again.")
+            continue
+        return True, value
 
 
 def edit_mouse(path, mouse_list):
@@ -257,17 +328,21 @@ def edit_mouse(path, mouse_list):
         return
     matches = mice.search_by_cage(mouse_list, text)
     if len(matches) == 0:
-        print("No cages found.")
+        print_no_match("cages", text)
         return
     record = choose_from(matches, lambda r: mice.show_mice_choices(r, mouse_list), "cage")
     if record is None:
         return
 
-    print("\nEditing the cage in Excel row", record["row"])
+    print(f"\nEditing cage {record['cage']} (Excel row {record['row']}).")
+    print("For each field: Enter = keep the value shown in [brackets]; "
+          "- = clear the field (empty).")
+    print("Males/Females: '-' or 'unknown' = unknown number of mice, which is "
+          "NOT the same as 0. Type 0 only if there really are none.")
     old = dict(record)
     changes = {}
     for field, label in mice.EDIT_FIELDS:
-        ok, value = ask_mouse_field(field, label, record[field])
+        ok, value = ask_mouse_field(field, label, record[field], mouse_list=mouse_list)
         if value != record[field]:
             if field == "cage" and not confirm_duplicate(mouse_list, value, record):
                 print("Cage number not changed.")
@@ -292,12 +367,17 @@ def edit_mouse(path, mouse_list):
 
 
 def add_mouse(path, mouse_list):
-    print("Add a new cage. Empty/'-' = no value (the number of mice stays unknown).")
+    print("Add a new cage. Press Enter to leave a field empty (except the cage number).")
+    print("  Number: running number of the row in the table; Enter = use the "
+          "default shown (highest used number + 1).")
+    print("  Cage number: required (e.g. 112-00111-03); Enter here cancels.")
+    print("  Males/Females: Enter or '-' = unknown number of mice, which is NOT "
+          "the same as 0. Type 0 only if there really are none.")
     record = {}
     for field, label in mice.EDIT_FIELDS:
         if field == "number":
             label = f"Number (Enter = {mice.next_number(mouse_list)})"
-        ok, value = ask_mouse_field(field, label, adding=True)
+        ok, value = ask_mouse_field(field, label, adding=True, mouse_list=mouse_list)
         if not ok:
             print("The cage number is required. Cancelled. Nothing was saved.")
             return
@@ -340,26 +420,43 @@ def run_menu(path, antibody_list, mouse_list):
         elif choice == "2":
             text = ask_text("Search (product, isotype, company or cat.#): ")
             if text is not None:
-                antibodies.show_antibodies(antibodies.search_antibodies(antibody_list, text))
+                found = antibodies.search_antibodies(antibody_list, text)
+                if len(found) == 0:
+                    print_no_match("antibodies", text)
+                else:
+                    antibodies.show_antibodies(found)
         elif choice == "3":
             mice.show_mice(mouse_list)
             males, females, unknown = mice.count_known_mice(mouse_list)
             print(f"Known mice: {males} male, {females} female. "
                   f"{unknown} cage(s) have unknown counts (not included).")
         elif choice == "4":
-            text = ask_text("Cage number (or part of it): ")
+            text = ask_text("Cage number (part of it is enough, e.g. 00149): ")
             if text is not None:
-                mice.show_mice(mice.search_by_cage(mouse_list, text), mouse_list)
+                found = mice.search_by_cage(mouse_list, text)
+                if len(found) == 0:
+                    print_no_match("cages", text)
+                else:
+                    mice.show_mice(found, mouse_list)
         elif choice == "5":
-            text = ask_text("Genetic background (e.g. C57BL/6 or ICR): ")
+            text = ask_text("Genetic background (part of it is enough, e.g. C57 or ICR): ")
             if text is not None:
-                mice.show_mice(mice.search_by_background(mouse_list, text), mouse_list)
+                found = mice.search_by_background(mouse_list, text)
+                if len(found) == 0:
+                    print_no_match("cages with this genetic background", text)
+                else:
+                    mice.show_mice(found, mouse_list)
         elif choice == "6":
-            text = ask_text("Search all worksheets for: ")
+            text = ask_text("Search the entire laboratory inventory for "
+                            "(part of a word is enough): ")
             if text is not None:
                 try:
                     rows = data_access.load_all_rows(path)
-                    search.show_results(search.search_rows(rows, text))
+                    found = search.search_rows(rows, text)
+                    if len(found) == 0:
+                        print_no_match("rows in any worksheet", text)
+                    else:
+                        search.show_results(found)
                 except Exception as error:
                     print("Could not read the Excel file:", error)
         elif choice == "7":

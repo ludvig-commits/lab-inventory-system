@@ -46,6 +46,10 @@ EMPTY_STOCK_CAT = "115-585-003"
 
 DUPLICATE_CAGE = "113-00149-46"
 
+# The tests below were written when the mouse sheet had 35 cages. The workbook may have
+# gained cages since (rows below the table move down), so row numbers are shifted by EXTRA.
+EXTRA = len(data_access.load_mice(REAL_FILE)) - 35
+
 
 def file_hash(path):
     with open(path, "rb") as f:
@@ -192,7 +196,8 @@ class TestSearchAllSheets(Base):
         out = run_program(["6", "ampicillin", "6", "Canister 4", "6", "nothing-here-xyz", "0"])
         self.assertIn("[Plasmids]  row 2", out)
         self.assertIn("[10L N2 tank]", out)
-        self.assertIn("No matches found in any worksheet.", out)
+        self.assertIn("No rows in any worksheet found containing 'nothing-here-xyz'", out)
+        self.assertIn("part of a word is enough", out)
 
     def test_many_matches_are_limited(self):
         out = run_program(["6", "a", "0"])
@@ -428,7 +433,7 @@ class TestAntibodyPersistence(Base):
         self.assertEqual(file_hash(TEST_FILE), before)
 
     def test_enter_volumes_manually_and_restart(self):
-        run_program(["9", UNKNOWN_VOLUME_CAT, "1", "30.5", "12.75", "0"])
+        run_program(["9", UNKNOWN_VOLUME_CAT, "1", "", "30.5", "12.75", "0"])
         a = find_antibody(data_access.load_antibodies(TEST_FILE), UNKNOWN_VOLUME_CAT)
         self.assertEqual((a["initial_volume"], a["remaining_volume"]), (30.5, 12.75))
         # a different record is still unknown (no volume was assumed for it)
@@ -437,17 +442,19 @@ class TestAntibodyPersistence(Base):
 
     def test_enter_volumes_remaining_larger_than_initial_refused(self):
         before = file_hash(TEST_FILE)
-        out = run_program(["9", UNKNOWN_VOLUME_CAT, "1", "10", "20", "0"])
+        out = run_program(["9", UNKNOWN_VOLUME_CAT, "1", "", "10", "20", "0"])
         self.assertIn("cannot be larger than the initial volume", out)
         self.assertEqual(file_hash(TEST_FILE), before)
 
     def test_selecting_invalid_antibody_number(self):
         out = run_program(["7", "Alexa", "99", "0", "x", "", "0"])
-        self.assertIn("Please enter a number from 1 to", out)
+        self.assertIn("Please enter a selection number from 1 to", out)
+        self.assertIn("not the Excel row or the cage number", out)
 
     def test_antibody_search_with_no_match_in_use_menu(self):
         out = run_program(["7", "zzz-nothing", "0"])
-        self.assertIn("No antibodies found.", out)
+        self.assertIn("No antibodies found containing 'zzz-nothing'", out)
+        self.assertIn("part of a word is enough", out)
 
     def test_stock_cell_and_volume_columns_written_in_excel(self):
         run_program(["8", "115-585-003", "1", "2", "", "0"])
@@ -523,7 +530,7 @@ class TestMouseLoading(Base):
         first = items[0]            # 112-00111-03: males empty, females 4
         self.assertIsNone(first["males"])
         self.assertEqual(first["females"], 4)
-        self.assertEqual(len(items), 35)
+        self.assertEqual(len(items), 35 + EXTRA)
         self.assertTrue(any(m["males"] is None and m["females"] is None for m in items))
 
     def test_duplicate_cage_is_found(self):
@@ -542,7 +549,8 @@ class TestMouseEditing(Base):
         target = items[0]           # 112-00111-03
         out = run_program(["11", "112-00111-03", "1",
                            "50",                # number
-                           "112-00111-03-X",    # cage
+                           "112-00111-03-X",    # cage (unusual format)
+                           "y",                 # confirm the unusual format
                            "ICR",               # background
                            "2",                 # males
                            "5",                 # females
@@ -636,8 +644,9 @@ class TestMouseEditing(Base):
     def test_edit_selection_errors_and_cancel(self):
         before_hash = file_hash(TEST_FILE)
         out = run_program(["11", "nonexistent-cage", "11", "112-00111", "99", "0", "x", "", "0"])
-        self.assertIn("No cages found.", out)
-        self.assertIn("Please enter a number from 1 to", out)
+        self.assertIn("No cages found containing 'nonexistent-cage'", out)
+        self.assertIn("Please enter a selection number from 1 to", out)
+        self.assertIn("not the Excel row or the cage number", out)
         self.assertEqual(file_hash(TEST_FILE), before_hash)
 
     def test_edit_nothing_changed(self):
@@ -669,17 +678,18 @@ class TestMouseAdding(Base):
         self.assertEqual(after[:-1], before)               # old records unchanged
         sheet = openpyxl.load_workbook(TEST_FILE)[data_access.MOUSE_SHEET]
         # totals moved down one row and now include the new row
-        self.assertEqual(sheet["D48"].value, "=SUM(D11:D46)")
-        self.assertEqual(sheet["E48"].value, "=SUM(E11:E46)")
-        self.assertEqual(sheet["C48"].value, "總量")
-        self.assertEqual(sheet["D50"].value, "=SUM(D11:E21)")       # unrelated formulas unchanged
-        self.assertEqual(sheet["D51"].value, "=sum(D22:E35)")
-        self.assertEqual(sheet["C50"].value, "C57 (檢查前尚有8隻會犧牲)")
-        self.assertIsNone(sheet["C47"].value)                         # blank spacer row kept
+        self.assertEqual(sheet[f"D{48 + EXTRA}"].value, f"=SUM(D11:D{46 + EXTRA})")
+        self.assertEqual(sheet[f"E{48 + EXTRA}"].value, f"=SUM(E11:E{46 + EXTRA})")
+        self.assertEqual(sheet[f"C{48 + EXTRA}"].value, "總量")
+        self.assertEqual(sheet[f"D{50 + EXTRA}"].value, "=SUM(D11:E21)")   # unrelated formulas unchanged
+        self.assertEqual(sheet[f"D{51 + EXTRA}"].value, "=sum(D22:E35)")
+        self.assertEqual(sheet[f"C{50 + EXTRA}"].value, "C57 (檢查前尚有8隻會犧牲)")
+        self.assertIsNone(sheet[f"C{47 + EXTRA}"].value)                   # blank spacer row kept
         self.assertEqual(sheet["K9"].value, "=SUM(K3:K7)+80")         # top block untouched
         # new row has the formatting of the last cage row
-        self.assertEqual(sheet["B46"].alignment.horizontal, sheet["B45"].alignment.horizontal)
-        self.assertEqual(sheet["B46"].font.name, sheet["B45"].font.name)
+        self.assertEqual(sheet[f"B{46 + EXTRA}"].alignment.horizontal,
+                         sheet[f"B{45 + EXTRA}"].alignment.horizontal)
+        self.assertEqual(sheet[f"B{46 + EXTRA}"].font.name, sheet[f"B{45 + EXTRA}"].font.name)
         # the program shows it after restart
         out = run_program(["4", "113-00200-01", "0"])
         self.assertIn("113-00200-01", out)
@@ -688,11 +698,11 @@ class TestMouseAdding(Base):
         for cage in ("113-00300-01", "113-00300-02"):
             run_program(["12", "", cage, "", "", "", "", "", "", "", "", "y", "0"])
         sheet = openpyxl.load_workbook(TEST_FILE)[data_access.MOUSE_SHEET]
-        self.assertEqual(sheet["D49"].value, "=SUM(D11:D47)")
-        self.assertEqual(sheet["B46"].value, "113-00300-01")
-        self.assertEqual(sheet["B47"].value, "113-00300-02")
-        self.assertEqual(sheet["A47"].value, 39)
-        self.assertEqual(len(data_access.load_mice(TEST_FILE)), 37)
+        self.assertEqual(sheet[f"D{49 + EXTRA}"].value, f"=SUM(D11:D{47 + EXTRA})")
+        self.assertEqual(sheet[f"B{46 + EXTRA}"].value, "113-00300-01")
+        self.assertEqual(sheet[f"B{47 + EXTRA}"].value, "113-00300-02")
+        self.assertEqual(sheet[f"A{47 + EXTRA}"].value, 39)
+        self.assertEqual(len(data_access.load_mice(TEST_FILE)), 37 + EXTRA)
 
     def test_missing_counts_stay_unknown_when_adding(self):
         run_program(["12", "", "113-00400-01", "", "", "", "", "", "", "", "", "y", "0"])
@@ -701,8 +711,8 @@ class TestMouseAdding(Base):
         self.assertIsNone(new["females"])
         self.assertIsNone(new["birth_date"])
         sheet = openpyxl.load_workbook(TEST_FILE)[data_access.MOUSE_SHEET]
-        self.assertIsNone(sheet["D46"].value)
-        self.assertIsNone(sheet["E46"].value)
+        self.assertIsNone(sheet[f"D{46 + EXTRA}"].value)
+        self.assertIsNone(sheet[f"E{46 + EXTRA}"].value)
 
     def test_add_duplicate_cage_number_asks_first(self):
         n = len(data_access.load_mice(TEST_FILE))
@@ -747,9 +757,15 @@ class TestWorkbookSafety(Base):
         self.assertEqual(len(set(backups())), 2)
 
     def test_backup_folder_is_next_to_workbook_and_relative(self):
+        project_backups = os.path.join(PROJECT, "backups")
+        listing_before = (sorted(os.listdir(project_backups))
+                          if os.path.isdir(project_backups) else None)
         run_program(["7", "115-545-003", "1", "1", "0"])
         self.assertTrue(os.path.isdir(os.path.join(TEST_DIR, "backups")))
-        self.assertFalse(os.path.exists(os.path.join(PROJECT, "backups")))
+        # the project's own backups folder (if any) is not touched by a run on the test copy
+        listing_after = (sorted(os.listdir(project_backups))
+                         if os.path.isdir(project_backups) else None)
+        self.assertEqual(listing_before, listing_after)
         self.assertFalse(os.path.exists(TEST_FILE + ".tmp"))
 
     def test_other_content_and_formatting_preserved_after_antibody_and_mouse_changes(self):
@@ -790,8 +806,10 @@ class TestWorkbookSafety(Base):
         run_program(["7", "115-545-003", "1", "1", "0"])
         sheet = openpyxl.load_workbook(TEST_FILE)[data_access.MOUSE_SHEET]
         for coord, formula in (("K9", "=SUM(K3:K7)+80"), ("L9", "=SUM(L3:L7)+65"),
-                               ("D47", "=SUM(D11:D45)"), ("E47", "=SUM(E11:E45)"),
-                               ("D49", "=SUM(D11:E21)"), ("D50", "=sum(D22:E35)")):
+                               (f"D{47 + EXTRA}", f"=SUM(D11:D{45 + EXTRA})"),
+                               (f"E{47 + EXTRA}", f"=SUM(E11:E{45 + EXTRA})"),
+                               (f"D{49 + EXTRA}", "=SUM(D11:E21)"),
+                               (f"D{50 + EXTRA}", "=sum(D22:E35)")):
             self.assertEqual(sheet[coord].value, formula)
 
     def test_save_failure_leaves_file_and_memory_unchanged(self):
@@ -828,3 +846,272 @@ class TestWorkbookSafety(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ================================================ 6. usability improvements
+
+class TestMenuAndMessages(Base):
+    def test_menu_is_grouped_and_keeps_option_numbers(self):
+        out = run_program(["0"])
+        a = out.index("--- Antibodies ---")
+        m = out.index("--- Mouse cages ---")
+        w = out.index("--- Whole laboratory ---")
+        self.assertTrue(a < m < w)
+        antibody_part, mouse_part, rest = out[a:m], out[m:w], out[w:]
+        for number in ("1.", "2.", "7.", "8.", "9.", "10."):
+            self.assertIn("\n" + number + " ", antibody_part)
+        for number in ("3.", "4.", "5.", "11.", "12."):
+            self.assertIn("\n" + number + " ", mouse_part)
+        self.assertIn("6. Search entire laboratory inventory (all worksheets)", rest)
+        self.assertNotIn("Search ALL worksheets", out)
+        self.assertIn("9. Correct antibody tubes / volumes manually", antibody_part)
+
+    def test_every_search_explains_partial_terms_when_nothing_found(self):
+        out = run_program(["2", "zzzqq", "4", "zzzqq", "5", "zzzqq", "6", "zzzqq", "0"])
+        self.assertIn("No antibodies found containing 'zzzqq'", out)
+        self.assertIn("No cages found containing 'zzzqq'", out)
+        self.assertIn("No cages with this genetic background found containing 'zzzqq'", out)
+        self.assertIn("No rows in any worksheet found containing 'zzzqq'", out)
+        self.assertEqual(out.count("a part of a word is enough"), 4)
+
+    def test_empty_search_explains_partial_terms(self):
+        out = run_program(["2", "", "0"])
+        self.assertIn("Nothing entered.", out)
+        self.assertIn("partial terms are accepted", out)
+
+    def test_partial_search_terms_really_work(self):
+        out = run_program(["4", "00149", "5", "c57", "0"])
+        self.assertIn("113-00149-46", out)
+        self.assertGreater(len(mice.search_by_background(data_access.load_mice(TEST_FILE), "c57")), 0)
+
+
+class TestMouseDisplay(Base):
+    def setUp(self):
+        super().setUp()
+        self.items = data_access.load_mice(TEST_FILE)
+
+    def capture(self, function, *args):
+        import io
+        import contextlib
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            function(*args)
+        return buffer.getvalue()
+
+    def test_show_mice_displays_experiment_and_comment(self):
+        record = dict(self.items[0], experiment="Exp-ZZ-unique", comment="Comment-ZZ-unique")
+        out = self.capture(mice.show_mice, [record])
+        self.assertIn("Experiment: Exp-ZZ-unique", out)
+        self.assertIn("Comment: Comment-ZZ-unique", out)
+
+    def test_show_mice_has_no_detail_line_when_both_empty(self):
+        record = dict(self.items[0], experiment=None, comment=None)
+        out = self.capture(mice.show_mice, [record])
+        self.assertNotIn("Experiment:", out)
+
+    def test_long_experiment_and_comment_are_shown_in_full(self):
+        long_text = "very long comment " * 5
+        record = dict(self.items[0], experiment=None, comment=long_text.strip())
+        out = self.capture(mice.show_mice_choices, [record], [record])
+        self.assertIn(long_text.strip(), out)
+
+    def test_real_data_experiment_text_is_visible_in_menu_3(self):
+        with_text = [m for m in self.items if m["experiment"] or m["comment"]]
+        self.assertTrue(with_text)
+        out = run_program(["3", "0"])
+        for m in with_text[:5]:
+            for field in ("experiment", "comment"):
+                if m[field]:
+                    self.assertIn(str(m[field]), out)
+
+    def test_selection_instructions_distinguish_number_row_and_cage(self):
+        out = run_program(["11", DUPLICATE_CAGE, "", "0"])
+        self.assertIn("selection number", out)
+        self.assertIn("Excel row", out)
+        self.assertIn("cage identifier", out)
+        self.assertIn("Selection number of the cage", out)
+
+
+class TestMouseInstructions(Base):
+    def test_edit_instructions(self):
+        out = run_program(["11", "112-00111-03", "1"] + [""] * 10 + ["0"])
+        self.assertIn("Enter = keep", out)
+        self.assertIn("NOT the same as 0", out)
+
+    def test_add_instructions_explain_defaults_and_unknown(self):
+        out = run_program(["12", "", "", "0"])
+        self.assertIn("highest used number + 1", out)
+        self.assertIn("unknown number of mice", out)
+        self.assertIn("NOT the same as 0", out)
+        self.assertIn("Number (Enter = 38)", out)
+
+
+class TestCageNumberValidation(Base):
+    def test_all_existing_cage_formats_are_accepted_without_warning(self):
+        for m in data_access.load_mice(TEST_FILE):
+            with self.subTest(cage=m["cage"]):
+                value, error = mice.validate_field("cage", m["cage"])
+                self.assertIsNone(error)
+                self.assertEqual(value, m["cage"])
+                self.assertIsNone(mice.cage_format_warning(m["cage"]))
+
+    def test_unusual_but_nonempty_cage_is_accepted_with_warning(self):
+        for text in ("ABC", "112-00111-03-X", "112 00111 03"):
+            with self.subTest(text=text):
+                value, error = mice.validate_field("cage", text)
+                self.assertIsNone(error)
+                self.assertIsNotNone(mice.cage_format_warning(value))
+
+    def test_invalid_cage_values(self):
+        for text in ("", "   ", "-", "=1+1", "a\tb"):
+            with self.subTest(text=text):
+                self.assertIsNotNone(mice.validate_field("cage", text)[1])
+
+    def test_inner_whitespace_is_tidied(self):
+        self.assertEqual(mice.validate_field("cage", "  112-00170-15   (51?) ")[0],
+                         "112-00170-15 (51?)")
+
+    def test_unusual_cage_asks_for_confirmation_in_menu(self):
+        n = len(data_access.load_mice(TEST_FILE))
+        out = run_program(["12", "", "weird cage", "n", "113-00600-01"] + [""] * 8 + ["n", "0"])
+        self.assertIn("does not look like the usual cage numbers", out)
+        self.assertEqual(len(data_access.load_mice(TEST_FILE)), n)
+        run_program(["12", "", "weird cage", "y"] + [""] * 8 + ["y", "0"])
+        self.assertEqual(data_access.load_mice(TEST_FILE)[-1]["cage"], "weird cage")
+
+    def test_control_characters_rejected_in_all_text_fields(self):
+        for field in ("label", "owner", "experiment", "comment", "background"):
+            self.assertIsNotNone(mice.validate_field(field, "a\nb")[1])
+
+
+class TestLargeQuantitySafeguards(Base):
+    def test_no_hard_maximum_in_validation(self):
+        self.assertEqual(mice.validate_field("males", "5000"), (5000, None))
+        self.assertEqual(antibodies.parse_tubes("100000"), (100000, None))
+        self.assertEqual(antibodies.parse_volume("99999999"), (99999999.0, None))
+
+    def test_warning_levels(self):
+        self.assertIsNone(mice.large_count_warning("males", mice.CONFIRM_MICE_ABOVE))
+        self.assertIsNotNone(mice.large_count_warning("females", mice.CONFIRM_MICE_ABOVE + 1))
+        self.assertIsNone(mice.large_count_warning("males", None))
+        self.assertIsNone(mice.large_count_warning("number", 10 ** 6))
+        self.assertIsNone(antibodies.large_tubes_warning(antibodies.CONFIRM_TUBES_ABOVE))
+        self.assertIsNotNone(antibodies.large_tubes_warning(antibodies.CONFIRM_TUBES_ABOVE + 1))
+        self.assertIsNone(antibodies.large_volume_warning(antibodies.CONFIRM_VOLUME_ABOVE))
+        self.assertIsNotNone(antibodies.large_volume_warning(antibodies.CONFIRM_VOLUME_ABOVE + 0.5))
+
+    def test_tester_example_9999_uL_triggers_a_warning(self):
+        self.assertIsNotNone(antibodies.large_volume_warning(9999))
+        out = run_program(["8", "115-545-003", "1", "", "9999", "n", "", "0"])
+        self.assertIn("unusually large", out)
+
+    def test_restock_large_tubes_declined_then_corrected(self):
+        out = run_program(["8", EMPTY_STOCK_CAT, "1", "2000", "n", "2", ""] + ["0"])
+        self.assertIn("unusually many", out)
+        a = find_antibody(data_access.load_antibodies(TEST_FILE), EMPTY_STOCK_CAT)
+        self.assertEqual(a["stock"], 2)
+
+    def test_restock_large_tubes_confirmed(self):
+        run_program(["8", EMPTY_STOCK_CAT, "1", "2000", "y", "", "0"])
+        a = find_antibody(data_access.load_antibodies(TEST_FILE), EMPTY_STOCK_CAT)
+        self.assertEqual(a["stock"], 2000)
+
+    def test_large_volume_declined_changes_nothing(self):
+        before = file_hash(TEST_FILE)
+        out = run_program(["8", "115-545-003", "1", "", "1000000", "n", "", "0"])
+        self.assertIn("unusually large", out)
+        self.assertEqual(file_hash(TEST_FILE), before)
+
+    def test_large_mouse_count_declined_then_corrected(self):
+        run_program(["12", "", "113-00700-01", "", "40", "n", "4"] + [""] * 6 + ["y", "0"])
+        new = data_access.load_mice(TEST_FILE)[-1]
+        self.assertEqual(new["males"], 4)
+        out = run_program(["12", "", "113-00700-02", "", "40", "y"] + [""] * 6 + ["y", "0"])
+        self.assertIn("unusually many", out)
+        self.assertEqual(data_access.load_mice(TEST_FILE)[-1]["males"], 40)
+
+
+class TestManualTubeCorrection(Base):
+    def test_set_tubes_logic(self):
+        a = {"stock": 2, "initial_volume": None, "remaining_volume": None}
+        self.assertIsNone(antibodies.set_tubes(a, None))
+        self.assertEqual(a["stock"], 2)
+        self.assertIsNone(antibodies.set_tubes(a, 0))
+        self.assertEqual(a["stock"], 0)
+        self.assertIsNone(antibodies.set_tubes(a, 7))
+        self.assertEqual(a["stock"], 7)
+        self.assertIsNotNone(antibodies.set_tubes(a, -1))
+        self.assertEqual(a["stock"], 7)
+
+    def test_correct_tubes_through_option_9_and_restart(self):
+        run_program(["9", "115-545-003", "1", "7", "", "", "0"])
+        a = find_antibody(data_access.load_antibodies(TEST_FILE), "115-545-003")
+        self.assertEqual(a["stock"], 7)
+        # volumes untouched
+        self.assertEqual((a["initial_volume"], a["remaining_volume"]), (100.0, 100.0))
+
+    def test_tubes_can_be_corrected_to_zero(self):
+        run_program(["9", "115-545-003", "1", "0", "", "", "0"])
+        a = find_antibody(data_access.load_antibodies(TEST_FILE), "115-545-003")
+        self.assertEqual(a["stock"], 0)
+
+    def test_tubes_correction_keeps_unknown_volume_unknown(self):
+        run_program(["9", UNKNOWN_VOLUME_CAT, "1", "5", "", "", "0"])
+        a = find_antibody(data_access.load_antibodies(TEST_FILE), UNKNOWN_VOLUME_CAT)
+        self.assertEqual(a["stock"], 5)
+        self.assertIsNone(a["initial_volume"])
+        self.assertIsNone(a["remaining_volume"])
+
+    def test_invalid_tubes_rejected(self):
+        before = file_hash(TEST_FILE)
+        out = run_program(["9", "115-545-003", "1", "-3", "2.5", "abc", "", "", "", "0"])
+        self.assertGreaterEqual(out.count("Invalid input"), 3)
+        self.assertIn("Nothing changed.", out)
+        self.assertEqual(file_hash(TEST_FILE), before)
+
+    def test_tubes_and_volumes_together_and_backup_made(self):
+        run_program(["9", "115-545-003", "1", "3", "80", "60", "0"])
+        a = find_antibody(data_access.load_antibodies(TEST_FILE), "115-545-003")
+        self.assertEqual((a["stock"], a["initial_volume"], a["remaining_volume"]), (3, 80.0, 60.0))
+        self.assertEqual(len(backups()), 1)
+
+    def test_failed_volume_check_does_not_change_tubes(self):
+        before = file_hash(TEST_FILE)
+        out = run_program(["9", UNKNOWN_VOLUME_CAT, "1", "9", "10", "20", "0"])
+        self.assertIn("cannot be larger than the initial volume", out)
+        self.assertEqual(file_hash(TEST_FILE), before)
+
+    def test_restock_calculation_unchanged(self):
+        a = {"stock": 1, "initial_volume": 10.0, "remaining_volume": 4.0}
+        self.assertIsNone(antibodies.restock(a, 2, 5.5))
+        self.assertEqual((a["stock"], a["initial_volume"], a["remaining_volume"]), (3, 15.5, 9.5))
+
+
+class TestSearchMessageAndBackground(Base):
+    def test_no_match_mentions_catalogue_and_cage_numbers(self):
+        out = run_program(["2", "zzzqq", "0"])
+        self.assertIn("catalogue numbers", out)
+        self.assertIn("cage numbers", out)
+
+    def test_known_backgrounds_and_warning_logic(self):
+        items = data_access.load_mice(TEST_FILE)
+        self.assertEqual(set(mice.known_backgrounds(items)), {"ICR", "C57BL/6"})
+        self.assertIsNone(mice.background_warning("ICR", items))
+        self.assertIsNone(mice.background_warning("C57BL/6", items))
+        self.assertIsNone(mice.background_warning(None, items))
+        self.assertIn("upper/lower case", mice.background_warning("icr", items))
+        self.assertIn("has not been used before", mice.background_warning("BALB/c", items))
+
+    def test_new_background_asks_confirmation_and_can_be_declined(self):
+        before = file_hash(TEST_FILE)
+        # background "BALB/c": warned, declined, then the existing "ICR" is typed
+        run_program(["11", "112-00111-03", "1", "", "", "BALB/c", "n", "ICR",
+                     "", "", "", "", "", "", "", "n", "0"])
+        self.assertEqual(file_hash(TEST_FILE), before)
+
+    def test_new_background_is_accepted_after_confirmation(self):
+        out = run_program(["11", "112-00111-03", "1", "", "", "BALB/c", "y",
+                           "", "", "", "", "", "", "", "y", "0"])
+        self.assertIn("has not been used before", out)
+        first = data_access.load_mice(TEST_FILE)[0]
+        self.assertEqual(first["background"], "BALB/c")

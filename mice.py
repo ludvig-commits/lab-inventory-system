@@ -5,6 +5,7 @@ This module does not import any other project module.
 """
 
 import datetime
+import re
 
 
 def text_or_dash(value):
@@ -32,6 +33,23 @@ def find_duplicate_cages(mice):
     return duplicates
 
 
+def print_details(m, only_if_cut=False, width=None):
+    """Print the full Experiment and Comment of a cage on an indented line
+    (nothing if both are empty). With only_if_cut=True the line is printed
+    only when the table already shows a shortened version (width = the
+    number of characters the table shows for each field)."""
+    parts = []
+    for field, label in (("experiment", "Experiment"), ("comment", "Comment")):
+        value = m[field]
+        if value is None:
+            continue
+        if only_if_cut and len(str(value)) <= width:
+            continue
+        parts.append(f"{label}: {value}")
+    if parts:
+        print("      " + "   ".join(parts))
+
+
 def show_mice(mice, all_mice=None):
     """Print cages as a table. Duplicate cage numbers get a warning.
     all_mice is the full list, used to detect duplicates when only
@@ -57,6 +75,7 @@ def show_mice(mice, all_mice=None):
         if m["cage"] in duplicates:
             line += "  WARNING: duplicate cage number"
         print(line)
+        print_details(m)
     print(f"\n{len(mice)} cage(s).")
 
 
@@ -73,11 +92,14 @@ def show_mice_choices(mice, all_mice):
     The Excel row and more columns are shown, so that cages with the same
     cage number can be told apart."""
     duplicates = find_duplicate_cages(all_mice)
-    print(f"{'No.':<5}{'Row':<6}{'Cage':<16}{'Backgr.':<9}{'M':<9}{'F':<9}"
+    print("No.  = selection number: type THIS number to choose a cage")
+    print("Excel row = row in the worksheet (information only, do not type it)")
+    print("Cage = the cage identifier (its name), not a selection number")
+    print(f"{'No.':<5}{'Excel row':<10}{'Cage':<16}{'Backgr.':<9}{'M':<9}{'F':<9}"
           f"{'Birth date':<12}{'Label':<12}{'Owner':<10}{'Experiment':<14}{'Comment':<22}")
-    print("-" * 124)
+    print("-" * 128)
     for position, m in enumerate(mice, start=1):
-        line = (f"{position:<5}{m['row']:<6}{short(m['cage'], 15):<16}"
+        line = (f"{position:<5}{m['row']:<10}{short(m['cage'], 15):<16}"
                 f"{short(m['background'], 8):<9}"
                 f"{count_text(m['males']):<9}{count_text(m['females']):<9}"
                 f"{short(m['birth_date'], 11):<12}{short(m['label'], 11):<12}"
@@ -86,6 +108,7 @@ def show_mice_choices(mice, all_mice):
         if m["cage"] in duplicates:
             line += " (duplicate cage no.)"
         print(line)
+        print_details(m, only_if_cut=True, width=13)    # full text if the table cut it
     print(f"\n{len(mice)} cage(s).")
 
 
@@ -149,12 +172,14 @@ def validate_field(field, text):
     text = text.strip()
     empty = (text == "" or text == "-")
 
+    if any(ord(c) < 32 or ord(c) == 127 for c in text):
+        return None, "Text cannot contain control characters (tabs, line breaks)."
     if text.startswith("="):
         return None, "Text cannot start with '=' (Excel would treat it as a formula)."
     if field == "cage":
         if empty:
             return None, "The cage number cannot be empty."
-        return text, None
+        return " ".join(text.split()), None
     if field == "number":
         if not text.isdecimal() or int(text) < 1:
             return None, "The number must be a whole number of 1 or more."
@@ -170,6 +195,59 @@ def validate_field(field, text):
     if field == "birth_date":
         return parse_birth_date(text)
     return text, None       # background, label, owner, experiment, comment
+
+
+# Existing cage numbers look like 112-00111-03, 112-00170-15 (51?) or 13.
+# Any other non-empty text is still ACCEPTED (nothing valid is rejected), but
+# the program asks the user to confirm a format that is not like the existing ones.
+COMMON_CAGE_FORMAT = re.compile(r"^\d{3}-\d{5}-\d{1,3}( \(.*\))?$|^\d{1,4}$")
+
+
+def cage_format_warning(cage):
+    """Warning text if the cage number looks unlike the existing ones,
+    else None. This is only a warning, never a rejection."""
+    if COMMON_CAGE_FORMAT.match(cage):
+        return None
+    return (f"'{cage}' does not look like the usual cage numbers "
+            f"(e.g. 112-00111-03, 112-00170-15 (51?) or 13).")
+
+
+# Typing mistakes such as 40 instead of 4 are caught by asking "Is this correct?"
+# for a count above this level. This is NOT a maximum: the user can confirm any
+# value. The level is a proposal that still has to be agreed with the laboratory.
+CONFIRM_MICE_ABOVE = 10
+
+
+def large_count_warning(field, value):
+    """Warning text if males/females is unusually large, else None."""
+    if field in ("males", "females") and value is not None and value > CONFIRM_MICE_ABOVE:
+        return f"{value} mice in one cage is unusually many (more than {CONFIRM_MICE_ABOVE})."
+    return None
+
+
+def known_backgrounds(mice):
+    """The genetic backgrounds already used in the inventory (no repeats)."""
+    found = []
+    for m in mice:
+        if m["background"] is not None and m["background"] not in found:
+            found.append(m["background"])
+    return found
+
+
+def background_warning(background, mice):
+    """Warning text if this genetic background has not been used before
+    (it could be a typing mistake), else None. Any text is still allowed
+    after confirmation; nothing is rejected. Case differences count as
+    different spellings, because the file keeps the text as typed."""
+    known = known_backgrounds(mice)
+    if background is None or background in known or len(known) == 0:
+        return None
+    for k in known:
+        if k.lower() == background.lower():
+            return (f"'{background}' differs only in upper/lower case from the "
+                    f"existing '{k}'.")
+    return (f"'{background}' has not been used before. Existing backgrounds: "
+            f"{', '.join(known)}.")
 
 
 def search_by_cage(mice, text):

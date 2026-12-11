@@ -138,6 +138,29 @@ def parse_amount_used(text):
     return number, error
 
 
+# Typing mistakes such as an extra zero (200 instead of 20) are caught by asking
+# "Is this correct?" for values above these levels. These are NOT maximum
+# limits: the user can always confirm and enter the value. The levels are
+# proposals that still have to be agreed with the laboratory.
+CONFIRM_TUBES_ABOVE = 20
+CONFIRM_VOLUME_ABOVE = 1000     # uL (1 mL)
+
+
+def large_tubes_warning(tubes):
+    """Warning text if a number of tubes is unusually large, else None."""
+    if tubes > CONFIRM_TUBES_ABOVE:
+        return f"{tubes} tubes is unusually many (more than {CONFIRM_TUBES_ABOVE})."
+    return None
+
+
+def large_volume_warning(volume):
+    """Warning text if a volume is unusually large, else None."""
+    if volume > CONFIRM_VOLUME_ABOVE:
+        return (f"{volume_text(volume)} uL is unusually large "
+                f"(more than {CONFIRM_VOLUME_ABOVE} uL).")
+    return None
+
+
 def parse_tubes(text):
     """Convert text to a whole number of tubes (0 or more).
     Returns (number, None) if valid or (None, error message) if not."""
@@ -182,6 +205,17 @@ def restock(antibody, tubes, volume):
         antibody["remaining_volume"] = round(antibody["remaining_volume"] + volume, 4)
         if antibody["initial_volume"] is not None:
             antibody["initial_volume"] = round(antibody["initial_volume"] + volume, 4)
+    return None
+
+
+def set_tubes(antibody, tubes):
+    """Correct the number of tubes manually (0 is allowed). None = leave
+    unchanged. This replaces the number; it does not add to it."""
+    if tubes is None:
+        return None
+    if tubes < 0:
+        return "The number of tubes cannot be negative."
+    antibody["stock"] = tubes
     return None
 
 
